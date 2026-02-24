@@ -1,0 +1,117 @@
+flowchart TD
+    %% ── Log Sources ──────────────────────────────────────────────
+    subgraph SOURCES["  Log Sources  —  /var/log/  "]
+        direction LR
+        PS["payment-service.log"]
+        AS["auth-service.log"]
+        OL["*.log  (other services)"]
+    end
+
+    %% ── Flume Agent JVM ──────────────────────────────────────────
+    subgraph FLUME_JVM["  Flume Agent JVM  —  Apache Flume 1.11  "]
+        direction TB
+
+        TDS["TailDir Source\nTails live .log files\nTracks offset → positionFile.json\nCrash recovery via position replay"]
+
+        subgraph INTERCEPTORS["  Interceptors  "]
+            direction LR
+            TI["Timestamp Interceptor\nAdds 'timestamp' header"]
+            HI["Host Interceptor\nAdds 'host' header"]
+        end
+
+        CH["Memory / File Channel\nTransactional event buffer\nMemory: high-throughput, volatile\nFile: durable, survives restarts"]
+
+        subgraph SINK_LAYER["  Sink Layer  "]
+            direction TB
+            ZFS["ZerobusFlumeSink  (Custom Java)\nDrains channel in configurable batches\nSerializes each FlumeEvent → Protobuf 3.25\nLogEvent  {timestamp, host, body, headers}"]
+            ZP["ZerobusPublisher\nWrapper: client.publish(topic, byte[])"]
+        end
+
+        TDS --> TI --> HI
+        HI -->|"Flume Events\n(header map + body bytes)"| CH
+        CH -->|"batch take()"| ZFS
+        ZFS --> ZP
+    end
+
+    %% ── Broker ───────────────────────────────────────────────────
+    BK["  Zerobus Broker\n  Topic:  logs.raw\n  ZeroMQ-based pub/sub transport  "]
+
+    %% ── DeltaLakeWriter JVM ──────────────────────────────────────
+    subgraph WRITER_JVM["  DeltaLakeWriter JVM  —  Standalone Process  "]
+        direction TB
+
+        SUB["Subscriber\nclient.subscribe('logs.raw')\nReceives Protobuf byte[]"]
+
+        BQ["BlockingQueue\nIn-memory event buffer\nDecouples network I/O from disk writes"]
+
+        subgraph FLUSH["  Scheduled Flusher  "]
+            direction LR
+            FC["Flush trigger:\nevery 5 seconds  OR  500 events accumulated"]
+        end
+
+        DSZ["Protobuf Deserializer\nLogEvent.parseFrom(bytes)\nProtobuf 3.25"]
+
+        PW["ProtoParquetWriter\nWrites columnar Parquet file\nSchema derived from LogEvent proto\nSnappy compression"]
+
+        DLC["OptimisticTransaction  (Delta Standalone 3.1)\nCommits AddFile action to _delta_log/\nAtomic, serializable write"]
+
+        SUB --> BQ
+        BQ --> FC
+        FC -->|"flush batch"| DSZ
+        DSZ --> PW
+        PW --> DLC
+    end
+
+    %% ── Delta Lake ───────────────────────────────────────────────
+    subgraph DELTA["  Delta Lake Table  —  Object Storage / HDFS  "]
+        direction LR
+
+        PQ["Parquet Files\nPartitioned by date=yyyy-MM-dd\n\ndate=2026-02-24/\n  part-00001.snappy.parquet\n  part-00002.snappy.parquet"]
+
+        DL["_delta_log/\n00000000000000000001.json\n00000000000000000002.json\nACID transaction log\nSchema evolution  •  Time travel"]
+
+        SP["Apache Spark\nSELECT * FROM logs\nWHERE date = '2026-02-24'\n\nTime-travel:  VERSION AS OF 5\nSchema enforcement via Delta"]
+    end
+
+    %% ── Main Data Flow ───────────────────────────────────────────
+    PS & AS & OL -->|"raw log lines"| TDS
+
+    ZP -->|"Protobuf bytes\nbatch publish"| BK
+
+    BK -->|"Protobuf bytes\nsubscription delivery"| SUB
+
+    DLC -->|"Parquet write"| PQ
+    DLC -->|"AddFile commit"| DL
+    DL -.->|"metadata + schema"| SP
+    PQ -.->|"columnar reads"| SP
+
+    %% ── Styling ──────────────────────────────────────────────────
+    classDef logfile     fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#1c1917,font-size:14px
+    classDef flumeSource fill:#dbeafe,stroke:#1d4ed8,stroke-width:2px,color:#1e1b4b,font-size:13px
+    classDef interceptor fill:#ede9fe,stroke:#6d28d9,stroke-width:2px,color:#1e1b4b,font-size:13px
+    classDef channel     fill:#d1fae5,stroke:#059669,stroke-width:2px,color:#064e3b,font-size:13px
+    classDef sinkNode    fill:#fee2e2,stroke:#b91c1c,stroke-width:2px,color:#450a0a,font-size:13px
+    classDef brokerNode  fill:#fce7f3,stroke:#be185d,stroke-width:3px,color:#500724,font-size:14px
+    classDef writerNode  fill:#e0f2fe,stroke:#0369a1,stroke-width:2px,color:#0c4a6e,font-size:13px
+    classDef flushNode   fill:#bae6fd,stroke:#0284c7,stroke-width:2px,color:#0c4a6e,font-size:13px
+    classDef deltaFile   fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#14532d,font-size:13px
+    classDef sparkNode   fill:#fff7ed,stroke:#c2410c,stroke-width:2px,color:#431407,font-size:13px
+
+    class PS,AS,OL logfile
+    class TDS flumeSource
+    class TI,HI interceptor
+    class CH channel
+    class ZFS,ZP sinkNode
+    class BK brokerNode
+    class SUB,BQ,DSZ,PW,DLC writerNode
+    class FC flushNode
+    class PQ,DL deltaFile
+    class SP sparkNode
+
+    style SOURCES       fill:#fffbeb,stroke:#d97706,stroke-width:2px,color:#1c1917
+    style FLUME_JVM     fill:#eff6ff,stroke:#1e40af,stroke-width:3px,color:#1e1b4b
+    style INTERCEPTORS  fill:#f5f3ff,stroke:#7c3aed,stroke-width:2px,color:#1e1b4b
+    style SINK_LAYER    fill:#fff1f2,stroke:#be123c,stroke-width:2px,color:#450a0a
+    style WRITER_JVM    fill:#f0f9ff,stroke:#075985,stroke-width:3px,color:#0c4a6e
+    style FLUSH         fill:#e0f2fe,stroke:#0284c7,stroke-width:2px,color:#0c4a6e
+    style DELTA         fill:#f0fdf4,stroke:#166534,stroke-width:3px,color:#14532d

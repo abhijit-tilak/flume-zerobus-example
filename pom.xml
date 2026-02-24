@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+             http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.example</groupId>
+  <artifactId>flume-zerobus-delta</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+  <name>Flume → Protobuf → Zerobus → Delta Lake Pipeline</name>
+  <description>
+    Custom Apache Flume sink that serializes log events to Protocol Buffers,
+    publishes them via Zerobus SDK, and writes to Delta Lake tables.
+  </description>
+
+  <properties>
+    <java.version>11</java.version>
+    <maven.compiler.source>11</maven.compiler.source>
+    <maven.compiler.target>11</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+    <!-- Core dependency versions -->
+    <protobuf.version>3.25.3</protobuf.version>
+    <flume.version>1.11.0</flume.version>
+    <delta.standalone.version>3.1.0</delta.standalone.version>
+    <hadoop.version>3.3.6</hadoop.version>
+    <parquet.version>1.13.1</parquet.version>
+    <slf4j.version>2.0.9</slf4j.version>
+    <logback.version>1.4.14</logback.version>
+    <junit.version>5.10.2</junit.version>
+    <mockito.version>5.10.0</mockito.version>
+  </properties>
+
+  <dependencies>
+
+    <!-- ===================================================================
+         Apache Flume — provided at runtime by Flume's own classloader
+         =================================================================== -->
+    <dependency>
+      <groupId>org.apache.flume</groupId>
+      <artifactId>flume-ng-core</artifactId>
+      <version>${flume.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- ===================================================================
+         Protocol Buffers — wire format serialization
+         =================================================================== -->
+    <dependency>
+      <groupId>com.google.protobuf</groupId>
+      <artifactId>protobuf-java</artifactId>
+      <version>${protobuf.version}</version>
+    </dependency>
+
+    <!-- ===================================================================
+         Zerobus SDK — message bus client
+         NOTE: Replace with your actual Zerobus artifact coordinates.
+               This stub dependency declaration follows the assumed API:
+                 ZerobusClient.builder().brokerUrl(...).build()
+                 client.publish(topic, byte[])
+                 client.subscribe(topic, Consumer<byte[]>)
+                 client.close()
+         =================================================================== -->
+    <dependency>
+      <groupId>io.zerobus</groupId>
+      <artifactId>zerobus-client-java</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+
+    <!-- ===================================================================
+         Delta Standalone — Delta log read/write without Spark
+         Uses Scala 2.13 binary; switch to _2.12 if needed
+         =================================================================== -->
+    <dependency>
+      <groupId>io.delta</groupId>
+      <artifactId>delta-standalone_2.13</artifactId>
+      <version>${delta.standalone.version}</version>
+    </dependency>
+
+    <!-- Hadoop filesystem APIs (LocalFS / S3A / ADLS / GCS) -->
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-client-runtime</artifactId>
+      <version>${hadoop.version}</version>
+    </dependency>
+
+    <!-- Parquet writer for generating columnar Parquet files -->
+    <dependency>
+      <groupId>org.apache.parquet</groupId>
+      <artifactId>parquet-hadoop</artifactId>
+      <version>${parquet.version}</version>
+    </dependency>
+
+    <!-- ProtoParquetWriter: auto-maps proto fields to Parquet columns -->
+    <dependency>
+      <groupId>org.apache.parquet</groupId>
+      <artifactId>parquet-protobuf</artifactId>
+      <version>${parquet.version}</version>
+    </dependency>
+
+    <!-- ===================================================================
+         Logging
+         =================================================================== -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
+    </dependency>
+    <!-- Logback only used in the standalone DeltaLakeWriter process.
+         Flume provides its own logging binding. -->
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+      <version>${logback.version}</version>
+    </dependency>
+
+    <!-- ===================================================================
+         Test dependencies
+         =================================================================== -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-core</artifactId>
+      <version>${mockito.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-junit-jupiter</artifactId>
+      <version>${mockito.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <!-- Flume in-process channel for integration tests -->
+    <dependency>
+      <groupId>org.apache.flume</groupId>
+      <artifactId>flume-ng-core</artifactId>
+      <version>${flume.version}</version>
+      <scope>test</scope>
+    </dependency>
+
+  </dependencies>
+
+  <build>
+    <extensions>
+      <!-- Detects OS+arch to select the correct protoc binary artifact -->
+      <extension>
+        <groupId>kr.motd.maven</groupId>
+        <artifactId>os-maven-plugin</artifactId>
+        <version>1.7.1</version>
+      </extension>
+    </extensions>
+
+    <plugins>
+
+      <!-- =================================================================
+           Compile .proto → Java before javac runs
+           ================================================================= -->
+      <plugin>
+        <groupId>org.xolstice.maven.plugins</groupId>
+        <artifactId>protobuf-maven-plugin</artifactId>
+        <version>0.6.1</version>
+        <configuration>
+          <protocArtifact>
+            com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}
+          </protocArtifact>
+          <protoSourceRoot>${project.basedir}/src/main/proto</protoSourceRoot>
+          <outputDirectory>
+            ${project.build.directory}/generated-sources/protobuf/java
+          </outputDirectory>
+          <clearOutputDirectory>false</clearOutputDirectory>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>compile</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- =================================================================
+           Shaded (fat) JAR — bundles all non-provided deps for Flume plugin
+           ================================================================= -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <createDependencyReducedPom>false</createDependencyReducedPom>
+          <shadedArtifactAttached>false</shadedArtifactAttached>
+          <filters>
+            <filter>
+              <!-- Avoid signature conflicts from transitive deps -->
+              <artifact>*:*</artifact>
+              <excludes>
+                <exclude>META-INF/*.SF</exclude>
+                <exclude>META-INF/*.DSA</exclude>
+                <exclude>META-INF/*.RSA</exclude>
+              </excludes>
+            </filter>
+          </filters>
+          <artifactSet>
+            <excludes>
+              <!-- Flume provides these at runtime; do not bundle -->
+              <exclude>org.apache.flume:*</exclude>
+              <exclude>org.slf4j:slf4j-api</exclude>
+            </excludes>
+          </artifactSet>
+          <relocations>
+            <!-- Relocate protobuf to avoid version conflicts with other plugins -->
+            <relocation>
+              <pattern>com.google.protobuf</pattern>
+              <shadedPattern>com.example.shaded.protobuf</shadedPattern>
+            </relocation>
+          </relocations>
+          <transformers>
+            <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+            <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+              <mainClass>com.example.pipeline.writer.DeltaLakeWriter</mainClass>
+            </transformer>
+          </transformers>
+        </configuration>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- =================================================================
+           Surefire — JUnit 5 support
+           ================================================================= -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+        <configuration>
+          <useModulePath>false</useModulePath>
+        </configuration>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.12.1</version>
+        <configuration>
+          <source>${java.version}</source>
+          <target>${java.version}</target>
+        </configuration>
+      </plugin>
+
+    </plugins>
+  </build>
+
+</project>
