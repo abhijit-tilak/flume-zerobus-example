@@ -20,13 +20,8 @@ Log Files (/var/log/**/*.log)
 └───────────────────────────────────────────────────────────┘
                │  [Zerobus Broker  tcp://broker:5555]
                ▼
-┌──────────── DeltaLakeWriter JVM ──────────────────────────┐
-│  client.subscribe("logs.raw", payload → queue.offer())     │
-│  BlockingQueue<byte[]>  (bounded: 50k)                     │
-│  ScheduledFlusher  (every 5 s or 500 events)               │
-│       │  deserialize → List<LogEvent>                      │
-│       │  ProtoParquetWriter → date=yyyy-MM-dd/part-*.parquet│
-│       │  OptimisticTransaction → _delta_log/ commit        │
+┌──────────── Databricks Zerobus Endpoint ──────────────────────────┐
+│          │
 └───────────────────────────────────────────────────────────┘
                │
                ▼
